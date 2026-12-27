@@ -2198,6 +2198,48 @@ function renderPcd(){
     </button>`).join('');
 }
 
+/* ---------- history router: 화면 전환마다 한 단계씩 쌓아 뒤로가기가 이전 단계로 돌아갑니다 ---------- */
+let kpRestoring=false, kpSuppressBack=false;
+let kpCurrent={kp:1,nav:'wheels',view:'catalog',tag:''};
+function kpUrl(e){
+  const u=new URL(location.href);
+  if(e.wheel) u.searchParams.set('wheel',e.wheel); else u.searchParams.delete('wheel');
+  const qs=u.searchParams.toString();
+  const hash=e.nav&&e.nav!=='wheels' ? '#'+e.nav : '';
+  return u.pathname+(qs?'?'+qs:'')+hash;
+}
+function kpSame(a,b){ return a&&b&&a.nav===b.nav&&a.view===b.view&&(a.tag||'')===(b.tag||'')&&(a.sheet||'')===(b.sheet||'')&&(a.wheel||'')===(b.wheel||''); }
+function kpPush(e){
+  if(kpRestoring) { kpCurrent=e; return; }
+  if(kpSame(kpCurrent,e)) return;
+  kpCurrent=e;
+  try{ history.pushState(e,'',kpUrl(e)); }catch(err){}
+}
+function kpNavFor(view){
+  if(view==='pcd') return 'car';
+  if(view==='tires') return 'tires';
+  if(view==='orders') return 'orders';
+  return state.tag==='new'?'new':state.tag==='used'?'used':'wheels';
+}
+function kpRestore(e){
+  if(!e||!e.kp) e={kp:1,nav:'wheels',view:'catalog',tag:''};
+  kpRestoring=true; kpCurrent=e;
+  $$('.sheet').forEach(sh=>sh.classList.remove('open'));
+  document.body.style.overflow='';
+  if(e.view==='catalog'){
+    if((state.tag||'')!==(e.tag||'')){ state.tag=e.tag||''; state.limit=PAGE_SIZE; }
+    showTab('catalog'); syncFilters(); render();
+  } else {
+    showTab(e.view||'catalog');
+  }
+  if(e.nav==='preview') navActive('preview');
+  if(e.sheet==='sheet-detail'&&e.wheel){ openDetail(e.wheel); }
+  else if(e.sheet){ openSheet(e.sheet); }
+  if(!e.wheel) document.title=BASE_TITLE;
+  kpRestoring=false;
+}
+window.addEventListener('popstate',function(ev){ kpRestore(ev.state); });
+
 /* ---------- navigation ---------- */
 function showTab(name){
   $$('#view-catalog,#view-pcd,#view-orders,#view-tires').forEach(el=>el.hidden=true);
@@ -2208,6 +2250,7 @@ function showTab(name){
   $('#fab').hidden = (name!=='catalog' && name!=='pcd');
   try{sessionStorage.setItem('kp_tab',name)}catch(e){}
   window.scrollTo(0,0);
+  if(!kpRestoring) kpPush({kp:1,nav:kpNavFor(name),view:name,tag:state.tag||''});
 }
 $$('.tabbtn').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 
@@ -2223,14 +2266,31 @@ function setWheelUrl(id,title){
     const u=new URL(location.href);
     if(id) u.searchParams.set('wheel',id); else u.searchParams.delete('wheel');
     const qs=u.searchParams.toString();
-    history.replaceState({wheel:id||''}, '', u.pathname+(qs?'?'+qs:'')+u.hash);
+    history.replaceState(Object.assign({},kpCurrent,{wheel:id||''}), '', u.pathname+(qs?'?'+qs:'')+u.hash);
   }catch(e){}
   document.title = id ? (WHEEL_TITLE||BASE_TITLE) : BASE_TITLE;
 }
 
 /* ---------- sheets ---------- */
-function openSheet(id){ $('#'+id).classList.add('open'); document.body.style.overflow='hidden'; }
-function closeSheet(el){ el.classList.remove('open'); document.body.style.overflow=''; if(el&&el.id==='sheet-detail') setWheelUrl(''); }
+function openSheet(id){
+  $('#'+id).classList.add('open'); document.body.style.overflow='hidden';
+  if(!kpRestoring&&!kpSuppressBack){
+    const e=Object.assign({},kpCurrent,{sheet:id});
+    if(id==='sheet-detail'&&typeof detailWheel!=='undefined'&&detailWheel) e.wheel=detailWheel.id;
+    kpPush(e);
+  }
+}
+function closeSheet(el){
+  if(!el) return;
+  /* 사용자가 닫으면 히스토리를 한 단계 되돌려 popstate가 이전 화면을 복원합니다 */
+  if(!kpRestoring&&!kpSuppressBack&&el.classList.contains('open')&&kpCurrent.sheet===el.id){
+    history.back(); return;
+  }
+  el.classList.remove('open'); document.body.style.overflow='';
+  if(el.id==='sheet-detail') setWheelUrl('');
+}
+/* 시트끼리 전환(상세→주문 등)할 때는 뒤로가기를 타지 않고 새 단계를 쌓습니다 */
+function kpTransition(fn){ kpSuppressBack=true; try{ fn(); }finally{ kpSuppressBack=false; } }
 $$('.sheet').forEach(sh=>{
   $$('[data-close]',sh).forEach(b=>b.onclick=()=>closeSheet(sh));
   sh.querySelector('.backdrop').onclick=()=>closeSheet(sh);
@@ -2590,7 +2650,7 @@ function renderDetailBody(w){
     </div>
     </div>
     ${descHTML(w)}`;
-  $('#detailQuote').onclick=()=>{ closeSheet($('#sheet-detail')); openOrder(w); };
+  $('#detailQuote').onclick=()=>{ kpTransition(()=>{ closeSheet($('#sheet-detail')); }); openOrder(w); };
   bindDetailMedia(w);
   paintDesc(w);
   pvBind(w);
@@ -2809,7 +2869,7 @@ $('#orderForm').onsubmit=function(e){
     ta.remove();
     toast(ok?t('toast.copied'):t('toast.copyfail'));
   };
-  closeSheet($('#sheet-order'));
+  kpTransition(()=>{ closeSheet($('#sheet-order')); });
   openSheet('sheet-receipt');
   this.reset(); picked=null;
   calcState.n=4; calcState.tire=TIRE_VALS[0]; calcState.trade=TRADE_VALS[0]; calcState.service=SERVICE_VALS[0];
@@ -3121,6 +3181,7 @@ function navPreview(){
   const w=list[0]||DATA.wheels[0];
   if(!w){ toast('미리보기할 휠이 없습니다'); return; }
   toast('휠 상세에서 내 차에 끼워보실 수 있습니다');
+  kpCurrent=Object.assign({},kpCurrent,{nav:'preview'});
   openDetail(w.id);
 }
 $$('#gnav button').forEach(b=>{
@@ -3848,7 +3909,7 @@ document.addEventListener('click',function(e){
   const cdc=e.target.closest('[data-close-cmp]');
   if(cdc){ closeSheet($('#sheet-compare')); return; }
   const co=e.target.closest('[data-cmporder]');
-  if(co){ const w=findWheel(co.dataset.cmporder); closeSheet($('#sheet-compare')); if(w) openOrder(w); return; }
+  if(co){ const w=findWheel(co.dataset.cmporder); kpTransition(()=>{ closeSheet($('#sheet-compare')); }); if(w) openOrder(w); return; }
   const lb=e.target.closest('#langBtn');
   if(lb){ renderLangList(); openSheet('sheet-lang'); return; }
   const lg=e.target.closest('[data-lang]');
@@ -4389,19 +4450,27 @@ try{ if(location.protocol==='http:'||location.protocol==='https:') refreshVisits
     return true;
   }
   const id=wheelIdFromUrl();
+  /* 첫 화면을 히스토리 기준점으로 기록하고, #used 같은 해시로 들어오면 그 카테고리를 엽니다 */
+  (function(){
+    const h=(location.hash||'').replace('#','');
+    const map={used:['catalog','used'],new:['catalog','new'],tires:['tires',''],car:['pcd',''],wheels:['catalog',''],orders:['orders','']};
+    if(map[h]&&!id){
+      kpRestoring=true;
+      state.tag=map[h][1]; showTab(map[h][0]); syncFilters(); render();
+      kpRestoring=false;
+      kpCurrent={kp:1,nav:h,view:map[h][0],tag:map[h][1]};
+    } else {
+      kpCurrent={kp:1,nav:kpNavFor($('#view-tires').hidden?($('#view-pcd').hidden?'catalog':'pcd'):'tires'),view:$('#view-tires').hidden?($('#view-pcd').hidden?'catalog':'pcd'):'tires',tag:state.tag||''};
+      if(id) { kpCurrent.sheet='sheet-detail'; kpCurrent.wheel=id; }
+    }
+    try{ history.replaceState(kpCurrent,'',kpUrl(kpCurrent)); }catch(e){}
+  })();
   if(id){
     const w=findWheel(id);
-    if(w) openFromUrl();
+    if(w){ kpRestoring=true; openFromUrl(); kpRestoring=false; }
     else toast('해당 휠을 찾을 수 없습니다 · 카탈로그에서 다시 찾아봐 주세요');
   }
-  window.addEventListener('popstate',function(){
-    const cur=wheelIdFromUrl();
-    const sh=$('#sheet-detail');
-    if(cur){
-      if($('#sheet-detail').classList.contains('open')) return;
-      openFromUrl();
-    } else if(sh.classList.contains('open')) closeSheet(sh);
-  });
+  /* popstate는 위 history router가 처리합니다 */
 })();
 </script>
 </body>
