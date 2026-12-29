@@ -3178,6 +3178,17 @@ function setTag(t){
   },80);
 }
 function navPreview(){
+  /* 차종을 아직 안 골랐으면 엉뚱한 상품 상세로 보내지 않고 차종 선택부터 안내 */
+  if(!state.car){
+    showTab('catalog');
+    navActive('preview');
+    toast('먼저 내 차종을 골라주세요. 휠을 누르면 내 차에 끼워본 모습이 나옵니다');
+    setTimeout(()=>{
+      const qt=$('#qTop');
+      if(qt){ qt.scrollIntoView({behavior:'smooth',block:'center'}); setTimeout(()=>qt.focus(),350); }
+    },80);
+    return;
+  }
   const list=sortWheels(DATA.wheels.filter(match));
   const w=list[0]||DATA.wheels[0];
   if(!w){ toast('미리보기할 휠이 없습니다'); return; }
